@@ -1,11 +1,11 @@
 //! `.cdr` drawings of versions 1 to 27 (`.cdr`, and `.cdt` templates): the pages, layers,
-//! guidelines, groups, curves, rectangles, ellipses, arcs and polygons with uniform fills and
-//! outlines, bitmaps, their hidden and locked states, fill rules and uniform transparency that
-//! `craft-cdr` reads, mapped to editable VectorCraft art. Pages become
-//! artboards side by side; layers of the same name on different pages become one layer where the
-//! pages stack them in the same order. What the
-//! reader leaves out is listed in the warnings, one line for each kind ([`note`]). `.cmx` exchange
-//! files with 32-bit coordinates are mapped the same way, with their own warnings ([`cmx_note`]).
+//! guidelines, groups, curves, rectangles, ellipses, arcs and polygons with uniform fills, linear
+//! and radial fountain fills (version 15 on) and outlines, bitmaps, their hidden and locked
+//! states, fill rules and uniform transparency that `craft-cdr` reads, mapped to editable
+//! VectorCraft art. Pages become artboards side by side; layers of the same name on different
+//! pages become one layer where the pages stack them in the same order. What the reader leaves
+//! out is listed in the warnings, one line for each kind ([`note`]). `.cmx` exchange files with
+//! 32-bit coordinates are mapped the same way, with their own warnings ([`cmx_note`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,7 +22,8 @@ mod bitmaps;
 mod shapes;
 
 const UNSUPPORTED_OBJECTS: &str = "CDR text, blends, contours, brush strokes and other objects VectorCraft doesn't read yet were left out";
-const UNSUPPORTED_FILLS: &str = "CDR fountain, pattern, texture and PostScript fills were left out";
+const UNSUPPORTED_FILLS: &str =
+    "CDR fountain fills other than the linear and radial ones of version 15 and later, and pattern, texture and PostScript fills, were left out";
 const UNKNOWN_COLORS: &str = "colors in CDR color models VectorCraft doesn't read were opened as black";
 const SPOT_LOOKS: &str = "CDR library colors that the drawing stores only by number were opened as black spot colors";
 const ARROWHEADS: &str = "CDR outline arrowheads were left out";
