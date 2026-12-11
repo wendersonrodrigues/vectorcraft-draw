@@ -2153,3 +2153,16 @@ fn glyph_forms_draw_the_fonts_east_asian_forms() {
     let (plain, traditional) = (gids("亜", GlyphForm::Default), gids("亜", GlyphForm::Traditional));
     assert_eq!(ids, [plain[0], traditional[0], plain[0]]);
 }
+
+/// The Windows line height comes from the OS/2 table's usWinAscent and usWinDescent, not from the
+/// ascent and descent the layout uses.
+#[test]
+fn win_line_height_reads_the_os2_windows_metrics() {
+    use crate::test_fonts::{WIN_FAMILY, win_metrics_font};
+    let db = FontDb::with_font_dirs(vec![]);
+    db.add_font(win_metrics_font().unwrap());
+    let face = db.face(WIN_FAMILY, "Regular").unwrap();
+    assert_eq!(face.win_line_height(), Some(1361.0));
+    let (ascent, descent) = face.vertical_metrics();
+    assert!((ascent + descent - 1326.0).abs() < 1.0, "the layout's metrics are unchanged: {ascent} + {descent}");
+}

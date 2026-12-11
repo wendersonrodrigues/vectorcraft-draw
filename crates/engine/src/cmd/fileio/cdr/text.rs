@@ -15,6 +15,16 @@ use super::shapes::{Builder, affine, blend};
 /// A line break inside a paragraph, as type stores it.
 const LINE_BREAK: char = '\u{2028}';
 
+/// A line's height in ems when the face's Windows line height can't be read.
+const WIN_LINE_FALLBACK: f64 = 1.2;
+
+/// A face's Windows line height in ems (OS/2 usWinAscent plus usWinDescent over the em), the
+/// fallback when the face can't be found or its value is implausible.
+fn win_line_height(family: &str, style: &str) -> f64 {
+    let Some(face) = vectorcraft_text::FontDb::global().face(family, style) else { return WIN_LINE_FALLBACK };
+    face.win_line_height().map(|h| h / face.units_per_em()).filter(|h| h.is_finite() && (0.5..=3.0).contains(h)).unwrap_or(WIN_LINE_FALLBACK)
+}
+
 impl Builder {
     /// Text `t` placed by `to_doc`, as a type object; `None` when it holds no characters, or when
     /// its matrix places it nowhere or places its origin past the document's range, or, for text
@@ -47,12 +57,14 @@ impl Builder {
                     None => runs.push(TextRun::new("\n", CharStyle::default())),
                 }
             }
+            let mut first_font: Option<(String, String)> = None;
             for r in &p.runs {
                 let text = r.text.replace('\n', &LINE_BREAK.to_string());
                 if text.is_empty() {
                     continue;
                 }
                 let (style, repair, approximate) = self.char_style(r, &t.matrix, scale);
+                first_font.get_or_insert_with(|| (style.font_family.clone(), style.font_style.clone()));
                 repaired |= repair;
                 strokes_approximated |= approximate;
                 match runs.last_mut() {
@@ -60,7 +72,18 @@ impl Builder {
                     _ => runs.push(TextRun::new(text, style)),
                 }
             }
-            paras.push(ParaStyle { justify: justify(p.align), ..ParaStyle::default() });
+            let mut para = ParaStyle { justify: justify(p.align), ..ParaStyle::default() };
+            // CorelDRAW's 100 % line spacing is the paragraph's first font's Windows line height;
+            // 1.2 em when the font can't be read.
+            if let Some(spacing) = p.line_spacing {
+                let height = first_font.map_or(WIN_LINE_FALLBACK, |(family, style)| win_line_height(&family, &style));
+                let leading = spacing * height * 100.0;
+                let (lo, hi) = vectorcraft_doc::JustificationOptions::AUTO_LEADING;
+                if leading.is_finite() && (lo.max(1.0)..=hi).contains(&leading) {
+                    para.justification.auto_leading = leading;
+                }
+            }
+            paras.push(para);
         }
         if runs.iter().all(|r| r.text.chars().all(|c| c == '\n')) {
             return None;
@@ -327,6 +350,28 @@ mod tests {
             };
             let (_, warnings, _) = super::super::build(&d, super::super::note, "pages", "bitmaps");
             assert_eq!(warnings.iter().any(|w| w == super::super::TEXT_REPAIRED), repaired, "{frame:?} {size:?}: {warnings:?}");
+        }
+    }
+
+    /// A paragraph's line spacing is a multiple of its font's line height; one that is absent
+    /// keeps the default leading, and the face that stands in for a missing font sets the height.
+    #[test]
+    fn line_spacing_sets_the_paragraphs_auto_leading() {
+        let r = cd::Run { font: Some("No Such Family".into()), ..run("one") };
+        let spaced = cd::Paragraph { line_spacing: Some(0.5), ..para(cd::Align::None, vec![r.clone()]) };
+        let plain = para(cd::Align::None, vec![r]);
+        let t = text(None, cd::Matrix::IDENTITY, vec![spaced, plain]);
+        let n = Builder::new().text(&t, PAGE).unwrap();
+        let o = type_of(&n);
+        let leading = |i: usize| o.paragraph_styles()[i].justification.auto_leading;
+        // Half of the first font's line height; whichever face stands in for the missing family.
+        let height = win_line_height(&o.runs[0].style.font_family, &o.runs[0].style.font_style);
+        assert!((leading(0) - 50.0 * height).abs() < 1e-9, "{} {height}", leading(0));
+        assert_eq!(leading(1), ParaStyle::default().justification.auto_leading);
+        for bad in [Some(f64::NAN), Some(-1.0), Some(1e9)] {
+            let t = text(None, cd::Matrix::IDENTITY, vec![cd::Paragraph { line_spacing: bad, ..para(cd::Align::None, vec![run("x")]) }]);
+            let n = Builder::new().text(&t, PAGE).unwrap();
+            assert_eq!(type_of(&n).paragraph_styles()[0].justification.auto_leading, ParaStyle::default().justification.auto_leading, "{bad:?}");
         }
     }
 
