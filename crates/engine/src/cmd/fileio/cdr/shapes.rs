@@ -8,7 +8,7 @@ use craft_cdr::Warning;
 use craft_cdr::model::{self as cd, Geometry};
 use kurbo::{Affine, BezPath, Point, Rect};
 use vectorcraft_color::swatch::REGISTRATION;
-use vectorcraft_color::{BlendMode, Color, Paint, Swatch};
+use vectorcraft_color::{BlendMode, Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint, Swatch};
 use vectorcraft_doc::appearance::{Appearance, AppearanceItem, Dash, FillLayer, LineCap, LineJoin, StrokeLayer};
 use vectorcraft_doc::geom::{FillRule, PathData};
 use vectorcraft_doc::{Document, Guide, Knockout, LiveShape, Node, NodeKind};
@@ -80,7 +80,7 @@ impl Builder {
         while let Some(o) = stack.pop() {
             match o {
                 cd::Object::Shape(s) => {
-                    for c in s.fill.iter().chain(s.outline.iter().map(|o| &o.color)) {
+                    for c in s.fill.iter().chain(s.outline.iter().map(|o| &o.color)).chain(stop_colors(s)) {
                         self.learn_spot(c);
                     }
                 }
@@ -90,7 +90,7 @@ impl Builder {
                 cd::Object::Text(_) => {}
                 cd::Object::Group { objects: kids, .. } => stack.extend(kids),
                 cd::Object::Clip { container, objects } => {
-                    for c in container.fill.iter().chain(container.outline.iter().map(|o| &o.color)) {
+                    for c in container.fill.iter().chain(container.outline.iter().map(|o| &o.color)).chain(stop_colors(container)) {
                         self.learn_spot(c);
                     }
                     stack.extend(objects);
@@ -216,8 +216,11 @@ impl Builder {
         if let Some(o) = s.outline.as_ref().filter(|o| o.behind_fill) {
             items.push(AppearanceItem::Stroke(self.stroke(o, &s.matrix)));
         }
-        if let Some(c) = &s.fill {
-            items.push(AppearanceItem::Fill(FillLayer::new(self.paint(c))));
+        // A fountain fill replaces the solid fill, which only holds its first color for readers
+        // that draw no gradients.
+        let gradient = s.gradient.as_ref().and_then(|g| self.gradient(g, m));
+        if let Some(paint) = gradient.or_else(|| s.fill.as_ref().map(|c| self.paint(c))) {
+            items.push(AppearanceItem::Fill(FillLayer::new(paint)));
         }
         if let Some(o) = s.outline.as_ref().filter(|o| !o.behind_fill) {
             items.push(AppearanceItem::Stroke(self.stroke(o, &s.matrix)));
@@ -262,6 +265,58 @@ impl Builder {
             l.dash = Some(Dash { pattern, offset: 0.0, align_corners: false });
         }
         l
+    }
+
+    /// Fountain fill `g`, laid out in the space of the shape's geometry, as a gradient paint
+    /// placed on the shape by `m` (geometry space, y up, to the document). `None` for one with
+    /// no extent to run along or fewer than two stops.
+    fn gradient(&mut self, g: &cd::Gradient, m: Affine) -> Option<Paint> {
+        if g.stops.len() < 2 {
+            return None;
+        }
+        let pt = |p: &cd::Pt| Point::new(p.x, p.y);
+        let (kind, mut geom) = match g.kind {
+            cd::GradientKind::Linear { start, end } => {
+                let geom = GradientGeom { start: pt(&start), end: pt(&end), aspect: 1.0, focal: None };
+                (GradientKind::Linear, geom)
+            }
+            cd::GradientKind::Radial { center, rx, ry, rotation } => {
+                if !(rx.is_finite() && ry.is_finite() && rx > 0.0 && ry > 0.0 && rotation.is_finite()) {
+                    return None;
+                }
+                // The ellipse's first axis is the vector; the geometry space has y up, so the
+                // rotation counterclockwise is the usual one.
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                let c = pt(&center);
+                let geom =
+                    GradientGeom { start: c, end: c + kurbo::Vec2::new(cos * rx, sin * rx), aspect: (ry / rx).clamp(0.01, 100.0), focal: None };
+                (GradientKind::Radial, geom)
+            }
+            _ => return None,
+        };
+        if !(geom.length() > 0.0 && geom.length().is_finite()) {
+            return None;
+        }
+        let stops: Vec<GradientStop> = g
+            .stops
+            .iter()
+            .map(|s| {
+                let mut stop = GradientStop::new(s.offset.clamp(0.0, 1.0) as f32, Color::BLACK);
+                if let Paint::Solid { color, swatch, tint } = self.paint(&s.color) {
+                    stop.color = color;
+                    stop.swatch = swatch;
+                    stop.tint = tint;
+                }
+                stop
+            })
+            .collect();
+        // The placement follows the shape through its matrix: a linear fill keeps its isolines
+        // and a radial one its ellipse.
+        geom.transform(m, kind);
+        let mut gp = GradientPaint::new(Gradient::new(kind, stops));
+        gp.angle = geom.angle_deg();
+        gp.geom = Some(geom);
+        Some(Paint::Gradient(Box::new(gp)))
     }
 
     fn paint(&mut self, c: &cd::Color) -> Paint {
@@ -381,6 +436,11 @@ pub(super) fn blend(b: cd::Blend) -> BlendMode {
         cd::Blend::Color => BlendMode::Color,
         cd::Blend::Luminosity => BlendMode::Luminosity,
     }
+}
+
+/// The colors of the stops of `s`'s fountain fill.
+fn stop_colors(s: &cd::Shape) -> impl Iterator<Item = &cd::Color> {
+    s.gradient.iter().flat_map(|g| g.stops.iter().map(|s| &s.color))
 }
 
 /// `n` hidden or locked as `flags` say; left as it is when they say neither.

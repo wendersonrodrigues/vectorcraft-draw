@@ -798,3 +798,108 @@ fn other_versions_and_damaged_drawings_say_why() {
     // A declared size past the end keeps what the file holds.
     assert!(open_bytes(&mut s, "cut.cdr", &big, None).is_ok());
 }
+
+/// A drawing of version `version` with one 100 by 50 pt rectangle filled by fountain fill `f`,
+/// placed by `matrix`; its opened shape.
+fn fountain_rect(version: u16, f: &synth::Fountain, matrix: Option<[f64; 6]>) -> (Node, Vec<String>) {
+    let v = V(version);
+    let fill = v.fountain(9, f);
+    let rect = synth::object(v, 1, &[(30, v.rect(100.0, 50.0, 0.0)), (20, 9u32.to_le_bytes().to_vec())], matrix);
+    let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![rect])]);
+    let file =
+        synth::riff(version, &[chunk(b"vrsn", version.to_le_bytes().to_vec()), list(b"doc ", vec![list(b"filt", vec![chunk(b"fild", fill)])]), page]);
+    let (doc, warnings) = super::cdr::import(&file).unwrap();
+    let mut p = paths(&doc);
+    assert_eq!(p.len(), 1, "{version}");
+    (p.remove(0), warnings)
+}
+
+/// The gradient paint of the node's fill.
+fn gradient_of(n: &Node) -> vectorcraft_color::GradientPaint {
+    use vectorcraft_doc::appearance::AppearanceItem;
+    match n.appearance.items.as_slice() {
+        [AppearanceItem::Fill(f)] => match &f.paint {
+            vectorcraft_color::Paint::Gradient(g) => (**g).clone(),
+            other => panic!("not a gradient: {other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+fn red() -> [u8; 12] {
+    synth::color(5, [0, 0, 255, 0])
+}
+
+fn blue() -> [u8; 12] {
+    synth::color(5, [255, 0, 0, 0])
+}
+
+#[test]
+fn linear_fountain_fills_open_as_gradients_along_the_shape() {
+    use vectorcraft_color::GradientKind;
+    for version in [1500, 2400] {
+        let (n, warnings) = fountain_rect(version, &synth::Fountain::linear(red(), blue()), None);
+        assert!(!warnings.iter().any(|w| w.contains("fountain")), "{version}: {warnings:?}");
+        let g = gradient_of(&n);
+        assert_eq!(g.gradient.kind, GradientKind::Linear, "{version}");
+        let colors: Vec<_> = g.gradient.stops.iter().map(|s| s.color).collect();
+        assert!(colors.len() >= 2 && colors.first() != colors.last(), "{version}: the ends differ");
+        let geom = g.geom.unwrap();
+        let NodeKind::Path { path, .. } = &n.kind else { unreachable_in_test() };
+        let b = path.bounds().unwrap();
+        // Along the width, left to right, inside the shape's box and level.
+        assert!(geom.start.x < geom.end.x && (geom.start.y - geom.end.y).abs() < 1e-6, "{version}: {geom:?}");
+        assert!(geom.start.x >= b.x0 - 1e-6 && geom.end.x <= b.x1 + 1e-6, "{version}: {geom:?} in {b:?}");
+        assert!(geom.start.y > b.y0 && geom.start.y < b.y1, "{version}");
+        // Turned a quarter, the vector runs along the height instead.
+        let turned = synth::Fountain { angle: 90.0, ..synth::Fountain::linear(red(), blue()) };
+        let (n, _) = fountain_rect(version, &turned, None);
+        let up = gradient_of(&n).geom.unwrap();
+        assert!((up.start.x - up.end.x).abs() < 1e-6 && (up.start.y - up.end.y).abs() > 1.0, "{version}: {up:?}");
+        // Colors run from the first stop to the last in the order the vector is drawn.
+        assert!(up.start.y > up.end.y, "{version}: counterclockwise is up the page, y down in the document: {up:?}");
+    }
+}
+
+#[test]
+fn radial_fountain_fills_open_as_gradients_around_the_center() {
+    use vectorcraft_color::GradientKind;
+    let (n, warnings) = fountain_rect(2400, &synth::Fountain::radial(red(), blue()), None);
+    assert!(!warnings.iter().any(|w| w.contains("fountain")), "{warnings:?}");
+    let g = gradient_of(&n);
+    assert_eq!(g.gradient.kind, GradientKind::Radial);
+    let geom = g.geom.unwrap();
+    let NodeKind::Path { path, .. } = &n.kind else { unreachable_in_test() };
+    let b = path.bounds().unwrap();
+    assert!((geom.start.x - b.center().x).abs() < 1e-6 && (geom.start.y - b.center().y).abs() < 1e-6, "{geom:?}");
+    // The shape is wider than tall, so the ellipse is flatter than a circle and reaches its sides.
+    assert!(geom.aspect < 1.0, "{}", geom.aspect);
+    assert!(((geom.end - geom.start).hypot() - b.width() / 2.0).abs() < 1e-6, "{geom:?}");
+    // The first color of the record is at the edge: the last stop, here.
+    let (first, last) = (g.gradient.stops.first().unwrap(), g.gradient.stops.last().unwrap());
+    assert_ne!(first.color, last.color);
+}
+
+/// The fill follows the object's matrix: turned a quarter, the vector along the width runs up the
+/// page; mirrored, it runs the other way.
+#[test]
+fn fountain_fills_follow_the_shape_matrix() {
+    let f = synth::Fountain::linear(red(), blue());
+    let (still, _) = fountain_rect(1700, &f, None);
+    let (turned, _) = fountain_rect(1700, &f, Some([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]));
+    let (mirrored, _) = fountain_rect(1700, &f, Some([-1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+    let (still, turned, mirrored) = (gradient_of(&still).geom.unwrap(), gradient_of(&turned).geom.unwrap(), gradient_of(&mirrored).geom.unwrap());
+    let (a, b, c) = (still.end - still.start, turned.end - turned.start, mirrored.end - mirrored.start);
+    assert!(a.x > 0.0 && a.y.abs() < 1e-6);
+    assert!(b.x.abs() < 1e-6 && b.y < 0.0, "{b:?}");
+    assert!(c.x < 0.0 && c.y.abs() < 1e-6, "{c:?}");
+}
+
+/// Fountain fills the reader does not read still warn, and the shape opens without a fill.
+#[test]
+fn other_fountain_fills_stay_left_out_with_a_warning() {
+    let conical = synth::Fountain { kind: 3, ..synth::Fountain::linear(red(), blue()) };
+    let (n, warnings) = fountain_rect(2400, &conical, None);
+    assert!(warnings.iter().any(|w| w.contains("fountain fills other than")), "{warnings:?}");
+    assert!(n.appearance.items.is_empty(), "{:?}", n.appearance.items);
+}
