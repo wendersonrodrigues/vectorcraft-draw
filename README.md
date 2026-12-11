@@ -14,6 +14,16 @@
 
 <h1 align="center">VectorCraft</h1>
 
+> **Fork com suporte ampliado a arquivos CorelDRAW (.cdr)** · *Fork with extended CorelDRAW (.cdr) support*
+>
+> Esta é uma atualização do VectorCraft 0.25.3 feita para funcionar também com arquivos `.cdr`.
+> Além do que o leitor oficial já abre, ela lê:
+> - **degradês lineares e radiais** (versão 15 em diante) como degradês editáveis;
+> - **texto artístico e de parágrafo** dos arquivos do CorelDRAW 2017 a 2024 (versão 16 em diante), com fonte, tamanho, peso, cor, alinhamento e espaçamento entre linhas.
+>
+> As mudanças do leitor estão em [wendersonrodrigues/craft-libs](https://github.com/wendersonrodrigues/craft-libs) (crate `craft-cdr`) e foram preparadas para envio ao projeto oficial.
+> Download do app para macOS (Apple Silicon) em [Releases](https://github.com/wendersonrodrigues/vectorcraft-draw/releases).
+
 <p align="center">
   <b>Vector illustration; an open-source, modern vector art application, built in pure Rust.</b>
 </p>
